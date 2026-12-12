@@ -30,7 +30,7 @@ internal sealed class DeadlockHeroCatalogService :
         _heroes =
             Array.Empty<DeadlockHeroAsset>();
 
-    private IReadOnlyDictionary<
+    private volatile IReadOnlyDictionary<
         string,
         IReadOnlyList<DeadlockHeroAsset>
     > _heroesByAlias =
@@ -59,6 +59,20 @@ internal sealed class DeadlockHeroCatalogService :
         _log =
             log ??
             (_ => { });
+    }
+
+    // Read the immutable alias index already loaded for the current match.
+    // A damage poll must not wait for the catalog or launch an HTTP request.
+    internal uint[] GetCachedHeroIds(IReadOnlyList<string> names)
+    {
+        var aliases = _heroesByAlias;
+        var ids = new uint[names.Count];
+        for (int i = 0; i < names.Count; i++)
+        {
+            if (aliases.TryGetValue(NormalizeName(names[i]), out var hits) && hits.Count == 1)
+                ids[i] = hits[0].Id;
+        }
+        return ids;
     }
 
     public async Task<

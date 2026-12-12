@@ -19,7 +19,7 @@ var ThreatHud = ThreatHud || {};
         heroDamageClient,
         heroDamageOverlay,
         matchRosterMatcher,
-        logger
+        logger, onBroadcastRoster
     ) {
         this._client =
             heroDamageClient;
@@ -27,8 +27,9 @@ var ThreatHud = ThreatHud || {};
         this._overlay =
             heroDamageOverlay;
 
-        this._matcher =
-            matchRosterMatcher;
+        this._matcher = matchRosterMatcher;
+        this._onBroadcastRoster = onBroadcastRoster;
+        this._recoveryBudget = null;
 
         this._log =
             typeof logger ===
@@ -97,7 +98,7 @@ var ThreatHud = ThreatHud || {};
         function (
             context
         ) {
-            this.stop();
+            this.stop(true);
 
             var contextSnapshot =
                 this._createContextSnapshot(
@@ -205,7 +206,7 @@ var ThreatHud = ThreatHud || {};
                 nextEnabled;
 
             if (!nextEnabled) {
-                this.stop();
+                this.stop(true);
 
                 this._deferredContext =
                     deferredContext;
@@ -226,7 +227,7 @@ var ThreatHud = ThreatHud || {};
         };
 
     CurrentMatchHeroDamageMonitor.prototype.stop =
-        function () {
+        function (keepIdentities) {
             var hadState =
                 this._running ||
                 !!this._context ||
@@ -253,6 +254,7 @@ var ThreatHud = ThreatHud || {};
             this._candidateMatchCount =
                 0;
 
+            if (!keepIdentities) this._matcher.clearBroadcastIdentities();
             this._overlay.unbind();
 
             if (hadState) {
@@ -403,6 +405,7 @@ var ThreatHud = ThreatHud || {};
                 );
             }
 
+            this._matcher.clearBroadcastIdentities();
             this._currentSessionId =
                 sessionId;
 
@@ -489,18 +492,6 @@ var ThreatHud = ThreatHud || {};
                     0
                 );
 
-            if (
-                identityMap.resolvedCount <
-                    1
-            ) {
-                this._schedule(
-                    IDENTITY_WAIT_INTERVAL,
-                    generation
-                );
-
-                return;
-            }
-
             var requestToken =
                 ++this._nextRequestToken;
 
@@ -547,7 +538,8 @@ var ThreatHud = ThreatHud || {};
                             error,
                             result
                         );
-                    }
+                    },
+                    this._activeMatchKey
                 );
 
             if (
@@ -695,6 +687,7 @@ var ThreatHud = ThreatHud || {};
                 result.state ===
                     'no-match'
             ) {
+                this._matcher.clearBroadcastIdentities();
                 this._activeMatchKey =
                     null;
 
@@ -795,6 +788,10 @@ var ThreatHud = ThreatHud || {};
                 return true;
             }
 
+            if (this._acceptedMatchKey !== null && this._acceptedMatchKey !== matchKey) {
+                this._rememberRetiredMatchKey(this._acceptedMatchKey);
+                this._matcher.clearBroadcastIdentities();
+            }
             this._activeMatchKey =
                 matchKey;
 
@@ -841,6 +838,19 @@ var ThreatHud = ThreatHud || {};
                     'snapshot'
             ) {
                 return false;
+            }
+
+            if (this._onBroadcastRoster && (result.presentCount || result.recovered.length)) {
+                var budget = this._recoveryBudget;
+                if (!budget || budget.session !== this._context.sessionId || budget.match !== result.matchKey) {
+                    budget = this._recoveryBudget = {session: this._context.sessionId, match: result.matchKey,
+                        winrate: {}, rank: {}};
+                }
+                try {
+                    this._onBroadcastRoster(this._context, result, budget);
+                } catch (err) {
+                    this._log('CurrentMatchHeroDamageMonitor: roster refresh failed | ' + String(err));
+                }
             }
 
             if (

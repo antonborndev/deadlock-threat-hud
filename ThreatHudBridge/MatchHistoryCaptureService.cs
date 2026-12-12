@@ -25,6 +25,7 @@ internal sealed class MatchHistoryCaptureService
     private readonly uint? _localPlayerAccountId;
     private readonly MatchHistoryStore _historyStore;
     private readonly Action<string> _log;
+    private readonly MatchHistoryHudResults _hudResults = new();
 
     private readonly SemaphoreSlim _captureGate =
         new(
@@ -41,7 +42,7 @@ internal sealed class MatchHistoryCaptureService
     private readonly ConcurrentQueue<(
         ulong MatchId,
         DateTimeOffset CapturedAtUtc,
-        string SnapshotJson
+        string SnapshotJson, string HudJson
     )> _pendingCaptures =
         new();
 
@@ -190,6 +191,28 @@ internal sealed class MatchHistoryCaptureService
         }
     }
 
+    // The caller captured matchId before the HTTP request. An in-flight result
+    // finishing after a transition must not alter the next match's history.
+    public void RecordHudStats(ulong matchId, CurrentMatchPlayerStatsSnapshot stats, bool matchTagged)
+    {
+        lock (_currentMatchLifecycleGate)
+        {
+            if (matchId == 0 || _contextService.GetSnapshot().MatchId != matchId) return;
+            _hudResults.Record(matchId, stats, matchTagged);
+            RequestCapture();
+        }
+    }
+
+    public void RecordHudRanks(ulong matchId, CurrentMatchPlayerRanksSnapshot ranks)
+    {
+        lock (_currentMatchLifecycleGate)
+        {
+            if (matchId == 0 || _contextService.GetSnapshot().MatchId != matchId) return;
+            _hudResults.Record(matchId, ranks);
+            RequestCapture();
+        }
+    }
+
     public void QueueCurrentSnapshotWhileLocked()
     {
         if (
@@ -296,7 +319,7 @@ internal sealed class MatchHistoryCaptureService
         (
             ulong MatchId,
             DateTimeOffset CapturedAtUtc,
-            string SnapshotJson
+            string SnapshotJson, string HudJson
         ) capture,
         CancellationToken cancellationToken
     )
@@ -305,14 +328,14 @@ internal sealed class MatchHistoryCaptureService
             capture.MatchId,
             capture.CapturedAtUtc,
             capture.SnapshotJson,
-            cancellationToken
+            cancellationToken, capture.HudJson
         );
     }
 
     private (
         ulong MatchId,
         DateTimeOffset CapturedAtUtc,
-        string SnapshotJson
+        string SnapshotJson, string HudJson
     )? BuildCapture()
     {
         lock (_currentMatchLifecycleGate)
@@ -324,7 +347,7 @@ internal sealed class MatchHistoryCaptureService
     private (
         ulong MatchId,
         DateTimeOffset CapturedAtUtc,
-        string SnapshotJson
+        string SnapshotJson, string HudJson
     )? BuildCaptureWhileLocked()
     {
         var contextSnapshot =
@@ -348,21 +371,11 @@ internal sealed class MatchHistoryCaptureService
         var playerDetails =
             _playerDetailsService
                 .GetSnapshotForMatch(
-                    matchId
+                    matchId, forHistory: true
                 );
 
-        var hasResolvedPlayerWithHero =
-            playerDetails.Players.Any(
-                static player =>
-                    player.AccountId != 0 &&
-                    player.HeroId != 0
-            );
-
-        if (!hasResolvedPlayerWithHero)
-        {
-            return null;
-        }
-
+        // SQLite can reuse a roster already stored for this match while details
+        // are loading. It still refuses to create an empty first entry.
         var serviceStatuses =
             _serviceStatusStore
                 .GetSnapshot();
@@ -511,7 +524,8 @@ internal sealed class MatchHistoryCaptureService
         return (
             matchId,
             capturedAtUtc,
-            snapshotJson
+            snapshotJson,
+            _hudResults.Freeze(matchId, SnapshotJsonOptions)
         );
     }
 }

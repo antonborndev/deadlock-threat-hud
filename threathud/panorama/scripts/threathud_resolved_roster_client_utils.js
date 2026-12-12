@@ -327,6 +327,7 @@ var ThreatHud = ThreatHud || {};
 
 			var requestIndex =
 				requestedPlayers.length;
+			if (match.broadcastMatchKey) parameters.rosterMatch = match.broadcastMatchKey;
 
 			parameters[
 				'a' + requestIndex

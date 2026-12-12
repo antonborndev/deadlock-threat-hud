@@ -253,7 +253,11 @@ internal sealed class CurrentMatchPlayerDetailsCoordinator :
     public DeadlockMatchPlayerDetailsSnapshot
         GetSnapshotForMatch(
             ulong expectedMatchId
-        )
+        ) => GetSnapshotForMatch(expectedMatchId, forHistory: false);
+
+    public DeadlockMatchPlayerDetailsSnapshot GetSnapshotForMatch(
+        ulong expectedMatchId, bool forHistory
+    )
     {
         lock (_stateGate)
         {
@@ -270,7 +274,7 @@ internal sealed class CurrentMatchPlayerDetailsCoordinator :
             }
 
             return _currentService
-                .GetSnapshot();
+                .GetSnapshot(forHistory);
         }
     }
 

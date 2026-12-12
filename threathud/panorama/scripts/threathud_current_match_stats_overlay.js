@@ -15,8 +15,9 @@ var ThreatHud = ThreatHud || {};
     var LEGACY_OVERLAY_PREFIX =
         'ThreatHudStatsOverlay_';
 
-    var REACTION_IMAGE_ID =
-        'ThreatHudStatsReactionImage';
+    var REACTION_LAYER_ID = 'ThreatHudPortraitReaction';
+    var REACTION_IMAGE_ID = 'ThreatHudPortraitReactionImage';
+    var REACTION_SIZE = 10;
 
     var OVERLAY_WIDTH = 72;
     var OVERLAY_HEIGHT = 24;
@@ -131,8 +132,7 @@ var ThreatHud = ThreatHud || {};
         };
 
     /*
-     * Instantly updates only the reaction image
-     * inside the existing winrate badge.
+     * Instantly updates only the upright marker above the portrait.
      *
      * No new stats request, matching, or roster
      * search is performed.
@@ -175,6 +175,8 @@ var ThreatHud = ThreatHud || {};
             if (!isValidPanel(playerPanel)) {
                 return;
             }
+
+            this._hideOverlayById(playerPanel, REACTION_LAYER_ID);
 
             var heroImageArea =
                 playerPanel.FindChildTraverse(
@@ -272,6 +274,7 @@ var ThreatHud = ThreatHud || {};
                 player.status ===
                     'identity-unresolved'
             ) {
+                this._hideOverlayById(playerPanel, REACTION_LAYER_ID);
                 this._hideOverlayById(
                     heroImageArea,
                     OVERLAY_ID
@@ -343,19 +346,23 @@ var ThreatHud = ThreatHud || {};
                         '_WinRate'
                 );
 
+            if (!isValidPanel(gamesLabel) || !isValidPanel(winRateLabel)) {
+                return false;
+            }
+
+            var reactionLayer = this._getPortraitReactionLayer(playerPanel, isEnemy);
+            if (!isValidPanel(reactionLayer)) {
+                return false;
+            }
             var reactionImage =
                 ReactionVisuals.getOrCreateImage(
-                    overlay,
+                    reactionLayer,
                     REACTION_IMAGE_ID,
                     ReactionValue.like,
-                    10
+                    REACTION_SIZE
                 );
 
-            if (
-                !isValidPanel(gamesLabel) ||
-                !isValidPanel(winRateLabel) ||
-                !isValidPanel(reactionImage)
-            ) {
+            if (!isValidPanel(reactionImage)) {
                 return false;
             }
 
@@ -405,18 +412,6 @@ var ThreatHud = ThreatHud || {};
                 }
             );
 
-            reactionImage.style.horizontalAlign =
-                'left';
-
-            reactionImage.style.verticalAlign =
-                'top';
-
-            reactionImage.style.position =
-                (isEnemy ? '6px' : '56px') + ' 11px 0px';
-
-            reactionImage.style.zIndex =
-                '1001';
-
             gamesLabel.text =
                 this._formatGames(
                     player
@@ -443,6 +438,8 @@ var ThreatHud = ThreatHud || {};
 
             overlay.visible =
                 true;
+
+            reactionLayer.visible = true;
 
             this._log(
                 'Stats overlay: player rendered' +
@@ -542,6 +539,8 @@ var ThreatHud = ThreatHud || {};
             if (isValidPanel(oldBackdrop)) {
                 oldBackdrop.visible = false;
             }
+            // An existing WR overlay from the previous layout may still have a tilted icon.
+            this._hideOverlayById(overlay, 'ThreatHudStatsReactionImage');
         };
 
     CurrentMatchStatsOverlay.prototype._configureTextLabel =
@@ -598,33 +597,36 @@ var ThreatHud = ThreatHud || {};
                 '1';
         };
 
+    CurrentMatchStatsOverlay.prototype._getPortraitReactionLayer =
+        function (playerPanel, isEnemy) {
+            var layer = playerPanel.FindChild(REACTION_LAYER_ID);
+            if (!isValidPanel(layer)) {
+                layer = $.CreatePanel('Panel', playerPanel, REACTION_LAYER_ID);
+                if (!isValidPanel(layer)) {
+                    return null;
+                }
+                // Anchor to the card, outside the rotated WR and native portrait flip.
+                layer.hittest = false;
+                layer.hittestchildren = false;
+                layer.style.ignoreParentFlow = 'true';
+                layer.style.width = REACTION_SIZE + 'px';
+                layer.style.height = REACTION_SIZE + 'px';
+                layer.style.horizontalAlign = 'center';
+                layer.style.verticalAlign = 'top';
+                layer.style.zIndex = '1001';
+            }
+
+            // Reaction updates change only the child image; clear() hides this parent.
+            layer.visible = false;
+            layer.style.position = (isEnemy ? '-20px' : '20px') + ' 10px 0px';
+            return layer;
+        };
+
     CurrentMatchStatsOverlay.prototype._findReactionImage =
         function (playerPanel) {
-            if (!isValidPanel(playerPanel)) {
-                return null;
-            }
-
-            var heroImageArea =
-                playerPanel.FindChildTraverse(
-                    'HeroImageArea'
-                );
-
-            if (!isValidPanel(heroImageArea)) {
-                return null;
-            }
-
-            var overlay =
-                heroImageArea.FindChild(
-                    OVERLAY_ID
-                );
-
-            if (!isValidPanel(overlay)) {
-                return null;
-            }
-
-            return overlay.FindChild(
-                REACTION_IMAGE_ID
-            );
+            if (!isValidPanel(playerPanel)) return null;
+            var layer = playerPanel.FindChild(REACTION_LAYER_ID);
+            return isValidPanel(layer) ? layer.FindChild(REACTION_IMAGE_ID) : null;
         };
 
     CurrentMatchStatsOverlay.prototype._formatGames =

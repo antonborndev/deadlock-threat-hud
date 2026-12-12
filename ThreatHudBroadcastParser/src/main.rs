@@ -1,15 +1,19 @@
 use std::collections::HashMap;
 use std::io::{self, Write};
+use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context as _, Result as AnyResult};
 use bytes::Bytes;
+use haste::async_demofile::AsyncDemoFile;
 use haste::broadcast::{BroadcastHttp, BroadcastHttpClientError, HttpClient, default_headers};
+use haste::demostream::CmdHeader;
 use haste::entities::{DeltaHeader, Entity, fkey_from_path};
 use haste::fxhash;
 use haste::packet_channel_broadcast_stream::PacketChannelBroadcastStream;
-use haste::parser::{AsyncStreamingParser, Context, Visitor};
+use haste::parser::{AsyncStreamingParser, AsyncVisitor, Context};
+use haste::valveprotos::common::EDemoCommands;
 use serde::Serialize;
 use tokio::sync::{mpsc, oneshot};
 
@@ -291,6 +295,11 @@ struct DamageVisitor {
     last_values: HashMap<u32, LastPlayerValue>,
     highest_tick: i32,
     last_heartbeat_at: Instant,
+    command: Option<(EDemoCommands, i32)>,
+    saw_stop: bool,
+    emit_live_events: bool,
+    samples: u64,
+    max_damage: i32,
     traffic: Arc<TrafficCounters>,
 }
 
@@ -306,16 +315,45 @@ impl DamageVisitor {
             last_values: HashMap::new(),
             highest_tick: 0,
             last_heartbeat_at: Instant::now(),
+            command: None,
+            saw_stop: false,
+            emit_live_events: true,
+            samples: 0,
+            max_damage: 0,
             traffic,
         }
     }
+
+    fn progress(&self) -> String {
+        format!(
+            "lastCommand={:?} | lastTick={} | samples={} | players={} | maxHeroDamage={}",
+            self.command,
+            self.highest_tick,
+            self.samples,
+            self.last_values.len(),
+            self.max_damage
+        )
+    }
 }
 
-impl Visitor for DamageVisitor {
+impl AsyncVisitor for DamageVisitor {
     type Error = OutputError;
 
     fn should_track_entity(&self, serializer_name_hash: u64) -> bool {
         serializer_name_hash == PLAYER_CONTROLLER_CLASS_HASH
+    }
+
+    async fn on_cmd(
+        &mut self,
+        _ctx: &Context,
+        header: &CmdHeader,
+        _data: &[u8],
+    ) -> Result<(), Self::Error> {
+        self.command = Some((header.cmd, header.tick));
+        if header.cmd == EDemoCommands::DemStop {
+            self.saw_stop = true;
+        }
+        Ok(())
     }
 
     async fn on_entity(
@@ -328,7 +366,7 @@ impl Visitor for DamageVisitor {
             return Ok(());
         }
 
-        if entity.serializer().serializer_name.hash != PLAYER_CONTROLLER_CLASS_HASH {
+        if !entity.serializer_name_heq(PLAYER_CONTROLLER_CLASS_HASH) {
             return Ok(());
         }
 
@@ -371,6 +409,11 @@ impl Visitor for DamageVisitor {
         }
 
         self.last_values.insert(account_id, value);
+        self.samples = self.samples.saturating_add(1);
+        self.max_damage = self.max_damage.max(value.hero_damage);
+        if !self.emit_live_events {
+            return Ok(());
+        }
 
         emit_json_line(&PlayerDamageEvent {
             event_type: "player_damage",
@@ -392,7 +435,7 @@ impl Visitor for DamageVisitor {
         }
         self.highest_tick = tick;
 
-        if self.last_heartbeat_at.elapsed() < HEARTBEAT_INTERVAL {
+        if !self.emit_live_events || self.last_heartbeat_at.elapsed() < HEARTBEAT_INTERVAL {
             return Ok(());
         }
 
@@ -408,8 +451,51 @@ impl Visitor for DamageVisitor {
     }
 }
 
+// Offline validation uses the same entity visitor and Haste decoder as the relay.
+async fn check_demo(path: &Path) -> AnyResult<()> {
+    let file = tokio::fs::File::open(path)
+        .await
+        .with_context(|| format!("could not open {}", path.display()))?;
+    let stream = AsyncDemoFile::start_reading(tokio::io::BufReader::new(file))
+        .await
+        .context("expected an uncompressed Source 2 .dem file")?;
+    let mut visitor = DamageVisitor::new(0, Arc::new(TrafficCounters::default()));
+    visitor.emit_live_events = false;
+    let mut parser = AsyncStreamingParser::from_stream_with_visitor(stream, visitor)?;
+    let result = parser.run_to_end().await;
+    let visitor = parser.into_visitor();
+    let progress = visitor.progress();
+    result.with_context(|| format!("replay decode failed | {progress}"))?;
+    anyhow::ensure!(
+        visitor.saw_stop,
+        "incomplete replay: no DemStop | {progress}"
+    );
+    anyhow::ensure!(
+        visitor.max_damage > 0,
+        "replay decoded, but no positive Hero Damage was observed | {progress}"
+    );
+    println!(
+        "REPLAY OK | parserVersion={} | {progress}",
+        env!("CARGO_PKG_VERSION")
+    );
+    Ok(())
+}
+
 #[tokio::main]
 async fn main() {
+    let mut cli = std::env::args_os().skip(1);
+    if cli.next().as_deref() == Some(std::ffi::OsStr::new("--check-demo")) {
+        let (Some(file), None) = (cli.next(), cli.next()) else {
+            eprintln!("usage: ThreatHudBroadcastParser --check-demo <uncompressed .dem>");
+            std::process::exit(2);
+        };
+        if let Err(error) = check_demo(Path::new(&file)).await {
+            eprintln!("{error:#}");
+            std::process::exit(1);
+        }
+        return;
+    }
+
     let arguments = match parse_arguments() {
         Ok(value) => value,
         Err(error) => {
@@ -469,6 +555,14 @@ async fn run(arguments: &Arguments) -> AnyResult<()> {
         let (stream_reconnect, returned_visitor) =
             run_stream_session(broadcast, initial_packets, visitor, &mut parent_closed).await?;
         visitor = returned_visitor;
+        let Some(stream_reconnect) = stream_reconnect else {
+            emit_json_line(&serde_json::json!({
+                "type": "end",
+                "match_id": arguments.match_id,
+                "traffic": traffic.snapshot()
+            }))?;
+            return Ok(());
+        };
 
         if stream_reconnect.delta_packets >= STABLE_STREAM_DELTA_PACKETS
             || (stream_reconnect.delta_packets > 0
@@ -598,7 +692,7 @@ async fn run_stream_session(
     initial_packets: [Bytes; 2],
     visitor: DamageVisitor,
     parent_closed: &mut oneshot::Receiver<()>,
-) -> AnyResult<(StreamReconnect, DamageVisitor)> {
+) -> AnyResult<(Option<StreamReconnect>, DamageVisitor)> {
     let (packet_tx, packet_rx) = mpsc::channel::<Bytes>(32);
     let packet_traffic = Arc::clone(&visitor.traffic);
     let pump_task = tokio::spawn(async move {
@@ -672,15 +766,23 @@ async fn run_stream_session(
         }
     };
 
+    let visitor = parser.into_visitor(); // Drops the packet receiver.
     if let Err(error) = parser_result {
         pump_task.abort();
         let _ = pump_task.await;
-        return Err(error).context("dynamic Deadlock broadcast parser failed");
+        return Err(error).context(format!(
+            "dynamic Deadlock broadcast parser failed | {}",
+            visitor.progress()
+        ));
     }
-
-    let visitor = parser.into_visitor();
+    if visitor.saw_stop {
+        // A genuine match end may arrive while the pump is waiting for the next /delta.
+        pump_task.abort();
+        let _ = pump_task.await;
+        return Ok((None, visitor));
+    }
     let reconnect = pump_task.await.context("broadcast packet task panicked")?;
-    Ok((reconnect, visitor))
+    Ok((Some(reconnect), visitor))
 }
 
 fn create_relay_http_client(
@@ -747,7 +849,7 @@ fn parse_arguments() -> AnyResult<Arguments> {
                 broadcast_url = Some(args.next().context("--broadcast-url requires a value")?);
             }
             "--help" | "-h" => {
-                println!("ThreatHudBroadcastParser --match-id <id> --broadcast-url <url>");
+                println!("ThreatHudBroadcastParser --match-id <id> --broadcast-url <url>\nThreatHudBroadcastParser --check-demo <uncompressed .dem>");
                 std::process::exit(0);
             }
             unknown => anyhow::bail!("unknown argument: {unknown}"),

@@ -1646,6 +1646,13 @@ internal sealed class ThreatHudBridgeRuntime :
                     }
                 }
 
+                // The caller holds currentMatchLifecycleGate. Late HUD requests
+                // can read account statistics but cannot update a different match.
+                bool IsRosterStillCurrent() =>
+                    !context.Request.Query.TryGetValue("rosterMatch", out var key) ||
+                    CurrentMatchHeroDamagePayloadService.IsExpectedMatch(
+                        currentMatchContextService.GetSnapshot().MatchId, key.ToString());
+
                 return transport.CreateChunkResult(
                     channel,
                     session,
@@ -1704,7 +1711,12 @@ internal sealed class ThreatHudBridgeRuntime :
                                         CurrentMatchHeroDamagePayloadService
                                             .BuildPacket(
                                                 heroDamageAccountIds,
-                                                matchSnapshot.LiveDamage
+                                                matchSnapshot.LiveDamage,
+                                                matchSnapshot.HeroDamageAllowedForMatch &&
+                                                    matchSnapshot.MatchId == matchSnapshot.LiveDamage.MatchId
+                                                    ? context.Request.Query : null,
+                                                heroCatalogService,
+                                                ownAccountId
                                             );
 
                                     if (
@@ -1847,6 +1859,8 @@ internal sealed class ThreatHudBridgeRuntime :
                                 .Channel
                         )
                         {
+                            ulong historyMatchId = 0;
+                            CurrentMatchPlayerStatsSnapshot? completedStats = null;
                             return ExecuteServiceRequest(
                                 serviceStatusStore,
                                 BridgeServiceKind.Winrate,
@@ -1866,16 +1880,18 @@ internal sealed class ThreatHudBridgeRuntime :
 
                                     lock (currentMatchLifecycleGate)
                                     {
-                                        matchPlayerDetailsService
-                                            .StartForRequests(
-                                                statsRequests,
-                                                includeRank
-                                            );
+                                        if (IsRosterStillCurrent())
+                                        {
+                                            historyMatchId = currentMatchContextService.GetSnapshot().MatchId;
+                                            if (context.Request.Query.TryGetValue("rosterMatch", out var liveMatch))
+                                                Log($"Hero Damage roster refresh | matchKey={liveMatch} | players={statsRequests.Length}");
+                                            matchPlayerDetailsService.StartForRequests(statsRequests, includeRank);
+                                        }
                                     }
 
-                                    var packet =
+                                    completedStats =
                                         currentMatchPlayerStatsService
-                                            .BuildPacketAsync(
+                                            .GetSnapshotAsync(
                                                 statsRequests,
                                                 context.RequestAborted
                                             )
@@ -1883,10 +1899,16 @@ internal sealed class ThreatHudBridgeRuntime :
                                             .GetResult();
 
                                     return (
-                                        packet,
+                                        CurrentMatchPlayerStatsService.BuildPacket(completedStats),
                                         BridgeServiceState
                                             .Completed
                                     );
+                                },
+                                () =>
+                                {
+                                    if (completedStats != null && historyMatchId != 0)
+                                        matchHistoryCaptureService.RecordHudStats(historyMatchId, completedStats,
+                                            context.Request.Query.ContainsKey("rosterMatch"));
                                 }
                             );
                         }
@@ -1912,6 +1934,9 @@ internal sealed class ThreatHudBridgeRuntime :
                                 .Channel
                         )
                         {
+                            ulong historyMatchId;
+                            lock (currentMatchLifecycleGate)
+                                historyMatchId = IsRosterStillCurrent() ? currentMatchContextService.GetSnapshot().MatchId : 0;
                             CurrentMatchPlayerRanksSnapshot?
                                 completedRankSnapshot =
                                     null;
@@ -1955,16 +1980,16 @@ internal sealed class ThreatHudBridgeRuntime :
                                             not null
                                     )
                                     {
-                                        matchPlayerDetailsService
-                                            .ApplyRankSnapshot(
-                                                completedRankSnapshot,
-                                                BridgeModuleSettingsPersistence
-                                                    .Load()
-                                                    .IsEnabled(
-                                                        BridgeServiceKind
-                                                            .Rank
-                                                    )
-                                            );
+                                        lock (currentMatchLifecycleGate)
+                                        {
+                                            if (IsRosterStillCurrent())
+                                            {
+                                                bool enabled = BridgeModuleSettingsPersistence.Load().IsEnabled(BridgeServiceKind.Rank);
+                                                matchPlayerDetailsService.ApplyRankSnapshot(completedRankSnapshot, enabled);
+                                                if (enabled && historyMatchId != 0)
+                                                    matchHistoryCaptureService.RecordHudRanks(historyMatchId, completedRankSnapshot);
+                                            }
+                                        }
                                     }
                                 }
                             );

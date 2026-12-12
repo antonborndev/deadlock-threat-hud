@@ -297,7 +297,7 @@ internal sealed class CurrentMatchPlayerStatsService
                                 request
                             ),
                             reaction
-                        );
+                        ) with { HistoryStats = heroStats };
                 }
             }
 
@@ -348,6 +348,11 @@ internal sealed class CurrentMatchPlayerStatsService
                 cancellationToken
             );
 
+        return BuildPacket(snapshot);
+    }
+
+    internal static byte[] BuildPacket(CurrentMatchPlayerStatsSnapshot snapshot)
+    {
         if (
             snapshot.Players.Count >
                 byte.MaxValue
@@ -749,6 +754,9 @@ internal sealed record CurrentMatchPlayerStatsEntry(
     int Reaction
 )
 {
+    // Internal: not sent in the PNG or exposed by the JSON diagnostics endpoint.
+    internal DeadlockHeroStats? HistoryStats { get; init; }
+
     public double WinRatePercent =>
         MatchesPlayed == 0
             ? 0

@@ -71,8 +71,9 @@ var ThreatHud = ThreatHud || {};
 		this._running =
 			false;
 
-		this._lastResult =
-			null;
+		this._lastResult = null;
+		this._steamResult = null;
+		this._broadcast = null;
 	}
 
 	MatchRosterMatcher.prototype
@@ -144,8 +145,9 @@ var ThreatHud = ThreatHud || {};
 
 						if (
 							!identityResult ||
-							identityResult.count !==
-								EXPECTED_PLAYERS
+							!identityResult.players ||
+							identityResult.count !== identityResult.players.length ||
+							identityResult.count < 1 || identityResult.count > EXPECTED_PLAYERS
 						) {
 							self._finish(
 								callback,
@@ -226,6 +228,77 @@ var ThreatHud = ThreatHud || {};
 		function () {
 			return this._lastResult;
 		};
+
+	// Slot numbers are not identities; HUD panels may be reused after a transition.
+	function sameBindings(a, b) {
+		if (!a || !b || a.length !== EXPECTED_PLAYERS || b.length !== a.length) return false;
+		for (var i = 0; i < a.length; i++) {
+			var x = a[i], y = b[i];
+			if (!x || !y || x.rosterIndex !== i || y.rosterIndex !== i ||
+				x.team !== y.team || x.teamIndex !== y.teamIndex || x.panel !== y.panel ||
+				x.playerNameLabel !== y.playerNameLabel || x.heroNameLabel !== y.heroNameLabel ||
+				x.heroName !== y.heroName || x.playerName !== y.playerName) return false;
+		}
+		return true;
+	}
+
+	MatchRosterMatcher.prototype.clearBroadcastIdentities = function () {
+		this._broadcast = null;
+		this._lastResult = this._steamResult;
+	};
+
+	MatchRosterMatcher.prototype.acceptBroadcastIdentities = function (context, matchKey, entries) {
+		var current = this._lastResult;
+		if (!current || !entries.length || !sameBindings(current.matches, context.players)) return null;
+		var saved = this._broadcast;
+		if (!saved || saved.sessionId !== context.sessionId || saved.matchKey !== matchKey ||
+			!sameBindings(saved.players, context.players)) {
+			saved = this._broadcast = {sessionId: context.sessionId, matchKey: matchKey,
+				players: context.players.slice(), ids: []};
+		}
+		var changed = false;
+		for (var i = 0; i < entries.length; i++) {
+			var e = entries[i];
+			if (current.matches[e.slot].status === 'resolved' || saved.ids[e.slot] === e.accountId) continue;
+			saved.ids[e.slot] = e.accountId;
+			changed = true;
+		}
+		if (!changed) return null;
+		this._lastResult = this._withBroadcastIdentities(this._steamResult);
+		return this._lastResult.resolvedCount > current.resolvedCount ? this._lastResult : null;
+	};
+
+	MatchRosterMatcher.prototype._withBroadcastIdentities = function (steam) {
+		var saved = this._broadcast;
+		if (!saved || !sameBindings(steam.matches, saved.players)) return steam;
+		var matches = steam.matches.slice(), used = {}, i, added = 0;
+		var pending = steam.pendingCount, ambiguous = steam.ambiguousCount;
+		for (i = 0; i < matches.length; i++) {
+			if (matches[i].status === 'resolved') used[matches[i].accountIdText] = true;
+		}
+		for (i = 0; i < matches.length; i++) {
+			var m = matches[i], id = saved.ids[i];
+			if (!id || used[id] || m.status === 'resolved') continue;
+			var copy = {};
+			for (var key in m) if (Object.prototype.hasOwnProperty.call(m, key)) copy[key] = m[key];
+			if (m.status === 'ambiguous') ambiguous--; else pending--;
+			copy.status = 'resolved';
+			copy.accountId = id;
+			copy.accountIdText = String(id);
+			copy.broadcastMatchKey = saved.matchKey;
+			copy.personaName = m.playerName;
+			copy.isLocal = i < ALLY_PLAYERS && hasLocalPlayerClass(m.panel);
+			matches[i] = copy;
+			used[id] = true;
+			added++;
+		}
+		return !added ? steam : {
+			count: matches.length, matches: matches, resolvedCount: steam.resolvedCount + added,
+			pendingCount: pending, ambiguousCount: ambiguous, allResolved: !pending && !ambiguous,
+			broadcastResolvedCount: added,
+			unmatchedIdentities: steam.unmatchedIdentities.filter(function (p) { return !used[p.accountIdText]; })
+		};
+	};
 
 	MatchRosterMatcher.prototype
 		._readRoster =
@@ -643,8 +716,8 @@ var ThreatHud = ThreatHud || {};
 				false;
 
 			if (!error) {
-				this._lastResult =
-					result;
+				this._steamResult = result;
+				result = this._lastResult = this._withBroadcastIdentities(result);
 			}
 
 			if (

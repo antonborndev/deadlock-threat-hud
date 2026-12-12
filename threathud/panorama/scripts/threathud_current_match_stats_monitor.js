@@ -101,6 +101,7 @@ var ThreatHud = ThreatHud || {};
          */
         this._lastRenderedIdentityKey =
             null;
+        this._lastRealPlayers = null;
     }
 
     CurrentMatchStatsMonitor.prototype.restart = function (reason) {
@@ -170,6 +171,7 @@ var ThreatHud = ThreatHud || {};
     };
 
     CurrentMatchStatsMonitor.prototype.stop = function () {
+        this._lastRealPlayers = null;
         var laneAdvisorStopped =
             false;
 
@@ -252,6 +254,40 @@ var ThreatHud = ThreatHud || {};
             'manual'
         );
 
+        return true;
+    };
+
+    // A busy monitor deliberately does not consume the IDs. The next regular
+    // damage poll offers them again; old rows remain on screen in the meantime.
+    CurrentMatchStatsMonitor.prototype.refreshBroadcastPlayers = function (context, live, tried, checkWr) {
+        if (this._requestRunning || this._pendingRender) return false;
+        var advanced = this._matcher.acceptBroadcastIdentities(context, live.matchKey, live.recovered);
+        var roster = advanced || this._matcher.getLastResult();
+        if (!roster) return false;
+        var missing = [];
+        if (checkWr) {
+            for (var i = 0; i < live.players.length; i++) {
+                var p = live.players[i], m = roster.matches[i], id = p.requestedAccountIdText;
+                if (!p.present || m.accountIdText !== id || tried[id]) continue;
+                var row = this._lastRealPlayers && this._lastRealPlayers[i];
+                if (!row || row.accountIdText !== id || row.panel !== m.panel ||
+                    row.heroName !== m.heroName || row.status === 'stats-not-found') missing.push(id);
+            }
+        }
+        if (!advanced && !missing.length) return false;
+        for (var j = 0; j < missing.length; j++) tried[missing[j]] = true;
+        for (var k = 0; k < live.recovered.length; k++) tried[live.recovered[k].accountId] = true;
+        this._cancelSandboxServiceStatus();
+        this._started = true;
+        this._completed = false;
+        this._runMode = 'automatic';
+        this._attemptCount = 1;
+        this._scheduleVersion++;
+        var generation = ++this._generation;
+        this._requestRunning = true;
+        this._log('CurrentMatchStatsMonitor: BROADCAST ROSTER REFRESH | match=' + live.matchKey +
+            ' | new=' + live.recovered.length + ' | missingWR=' + missing.length + ' | resolved=' + roster.resolvedCount);
+        this._requestRealStats(generation, roster, this._buildIdentityKey(roster));
         return true;
     };
 
@@ -884,6 +920,7 @@ var ThreatHud = ThreatHud || {};
         ) {
             this._lastRenderedIdentityKey =
                 pending.identityKey;
+            this._lastRealPlayers = pending.statsResult.players.slice();
         }
 
         rosterMode =
@@ -1136,6 +1173,7 @@ var ThreatHud = ThreatHud || {};
         }
 
         return (
+            !matchResult.broadcastResolvedCount &&
             matchResult.resolvedCount === 1 &&
             matchResult.pendingCount === 11 &&
             matchResult.ambiguousCount === 0

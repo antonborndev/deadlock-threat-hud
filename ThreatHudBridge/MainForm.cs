@@ -20,6 +20,9 @@ internal sealed class MainForm : Form
     private const ulong SteamId64IndividualBase =
         76561197960265728UL;
 
+    internal const string PlayerProfilesHint =
+        "Click to open Steam and Statlocker profiles.";
+
     private const string CurrentMatchContextDiagnosticsAddress =
         "http://127.0.0.1:28741/current-match-context-diagnostics";
 
@@ -952,20 +955,6 @@ internal sealed class MainForm : Form
             return;
         }
 
-        if (status.IsUpdateAvailable)
-        {
-            await ExecuteModOperationAsync(
-                "update",
-                cancellationToken =>
-                    _modManager.UpdateAsync(
-                        cancellationToken
-                    ),
-                "Threat HUD mod was updated."
-            );
-
-            return;
-        }
-
         if (
             status.IsInstalled &&
             MessageBox.Show(
@@ -1148,7 +1137,8 @@ internal sealed class MainForm : Form
         try
         {
             var status =
-                await _modManager.GetStatusAsync(
+                await InspectAndUpdateModAsync(
+                    generation,
                     _modManagementCancellation.Token
                 );
 
@@ -1225,6 +1215,35 @@ internal sealed class MainForm : Form
         }
     }
 
+    private async Task<ThreatHudModStatus> InspectAndUpdateModAsync(
+        int generation,
+        CancellationToken cancellationToken
+    )
+    {
+        var status = await _modManager.GetStatusAsync(cancellationToken);
+        if (generation != _modStatusGeneration ||
+            _deadlockRunning ||
+            !status.IsUpdateAvailable)
+        {
+            return status;
+        }
+
+        try
+        {
+            var updatedPath = await _modManager.UpdateIfInstalledAsync(cancellationToken);
+            if (updatedPath is not null)
+            {
+                AppendLog($"Automatically updated Threat HUD VPK ({Path.GetFileName(updatedPath)}).");
+            }
+        }
+        catch (Exception error) when (error is not OperationCanceledException)
+        {
+            AppendLog("Automatic Threat HUD VPK update failed. " + error.Message);
+        }
+
+        return await _modManager.GetStatusAsync(cancellationToken);
+    }
+
     private void UpdateModButtons()
     {
         if (
@@ -1240,9 +1259,7 @@ internal sealed class MainForm : Form
 
         _installModButton.Text =
             status?.IsInstalled == true
-                ? status.IsCurrentPayload
-                    ? "Uninstall mod"
-                    : "Update mod"
+                ? "Uninstall mod"
                 : "Install mod";
 
         _activateModButton.Text =
@@ -1302,12 +1319,7 @@ internal sealed class MainForm : Form
             installBlockReason ??
             (
                 status!.IsInstalled
-                    ? status.IsCurrentPayload
-                        ? "Remove the Threat HUD VPK from Deadlock."
-                        : "Replace the installed Threat HUD VPK with " +
-                          "the version embedded in " +
-                          "ThreatHudBridge.exe. Mod activation will " +
-                          "remain unchanged."
+                    ? "Remove the Threat HUD VPK from Deadlock."
                     : "Install the VPK embedded in ThreatHudBridge.exe."
             );
 
@@ -2179,12 +2191,12 @@ internal sealed class MainForm : Form
             }
 
             row.Cells["Hero"].ToolTipText =
-                CanOpenSteamProfile(
+                CanOpenPlayerProfiles(
                     player
                 )
                     ? player.HeroName +
                         Environment.NewLine +
-                        "Click to open Steam profile."
+                        PlayerProfilesHint
                     : player.HeroName;
 
             row.Cells["Rank"].ToolTipText =
@@ -2295,61 +2307,62 @@ internal sealed class MainForm : Form
             grid.Rows[
                 e.RowIndex
             ].Tag is not
-                DeadlockMatchPlayerDetailsEntry player ||
-            !CanOpenSteamProfile(
-                player
-            )
+                DeadlockMatchPlayerDetailsEntry player
         )
         {
             return;
         }
 
-        var steamId64 =
-            SteamId64IndividualBase +
-            player.AccountId;
+        OpenPlayerProfiles(this, player, AppendLog);
+    }
 
-        try
-        {
-            using var process =
-                Process.Start(
-                    new ProcessStartInfo
-                    {
-                        FileName =
-                            "https://steamcommunity.com/" +
-                            "profiles/" +
-                            steamId64.ToString(
-                                CultureInfo.InvariantCulture
-                            ),
+    internal static void OpenPlayerProfiles(
+        Form owner,
+        DeadlockMatchPlayerDetailsEntry player,
+        Action<string>? logError = null
+    )
+    {
+        if (!CanOpenPlayerProfiles(player))
+            return;
 
-                        UseShellExecute =
-                            true
-                    }
-                );
-        }
-        catch (Exception error)
+        var accountId = player.AccountId;
+        var steamId64 = SteamId64IndividualBase + accountId;
+        var failures = new List<string>(2);
+        TryOpen("Steam", "https://steamcommunity.com/profiles/" +
+            steamId64.ToString(CultureInfo.InvariantCulture));
+        TryOpen("Statlocker", "https://statlocker.gg/profile/" +
+            accountId.ToString(CultureInfo.InvariantCulture));
+
+        if (failures.Count == 0)
+            return;
+
+        var message = string.Join(Environment.NewLine, failures);
+        logError?.Invoke(message);
+        if (!owner.IsDisposed && !owner.Disposing)
         {
-            AppendLog(
-                "Failed to open the Steam profile: " +
-                error.Message
+            MessageBox.Show(
+                owner, message, "Unable to open player profiles",
+                MessageBoxButtons.OK, MessageBoxIcon.Error
             );
+        }
 
-            if (
-                !IsDisposed &&
-                !Disposing
-            )
+        void TryOpen(string site, string url)
+        {
+            try
             {
-                MessageBox.Show(
-                    this,
-                    error.Message,
-                    "Failed to open the Steam profile",
-                    MessageBoxButtons.OK,
-                    MessageBoxIcon.Error
-                );
+                using var process = Process.Start(new ProcessStartInfo(url)
+                {
+                    UseShellExecute = true
+                });
+            }
+            catch (Exception error)
+            {
+                failures.Add($"Failed to open the {site} profile: {error.Message}");
             }
         }
     }
 
-    private static bool CanOpenSteamProfile(
+    internal static bool CanOpenPlayerProfiles(
         DeadlockMatchPlayerDetailsEntry player
     )
     {

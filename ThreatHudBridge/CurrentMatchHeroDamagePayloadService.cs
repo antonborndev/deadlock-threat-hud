@@ -112,7 +112,10 @@ internal static class CurrentMatchHeroDamagePayloadService
 
     public static byte[] BuildPacket(
         IReadOnlyList<uint> accountIds,
-        CurrentMatchLiveDamageSnapshot snapshot
+        CurrentMatchLiveDamageSnapshot snapshot,
+        IQueryCollection? recoveryQuery = null,
+        DeadlockHeroCatalogService? catalog = null,
+        uint ownAccountId = 0
     )
     {
         ArgumentNullException.ThrowIfNull(
@@ -217,8 +220,8 @@ internal static class CurrentMatchHeroDamagePayloadService
             }
         }
 
-        var payload =
-            new byte[PayloadSize];
+        var recovered = FindMissingAccounts(accountIds, snapshot, recoveryQuery, catalog, ownAccountId);
+        var payload = new byte[PayloadSize + 5 * recovered.Count];
 
         payload[0] =
             snapshot.MatchId == 0
@@ -278,12 +281,75 @@ internal static class CurrentMatchHeroDamagePayloadService
                 );
         }
 
+        // Optional trailer for the new HUD: (slot: u8, account ID: u32 LE).
+        // Without a safe new identity the packet is byte-for-byte unchanged.
+        var tail = PayloadSize;
+        foreach (var (slot, id) in recovered)
+        {
+            payload[tail] = (byte)slot;
+            BinaryPrimitives.WriteUInt32LittleEndian(payload.AsSpan(tail + 1, 4), id);
+            tail += 5;
+        }
+
         return BridgeProtocol.CreatePacket(
             BridgeMessageType
                 .CurrentMatchHeroDamage,
 
             payload
         );
+    }
+
+    internal static bool IsExpectedMatch(ulong matchId, string key) =>
+        matchId != 0 && key == FormattableString.Invariant($"{matchId >> 32}:{(uint)(matchId & uint.MaxValue)}");
+
+    private static List<(int Slot, uint AccountId)> FindMissingAccounts(
+        IReadOnlyList<uint> known, CurrentMatchLiveDamageSnapshot snapshot,
+        IQueryCollection? query, DeadlockHeroCatalogService? catalog, uint ownAccountId)
+    {
+        var result = new List<(int, uint)>();
+        if (query is null || catalog is null || ownAccountId == 0 ||
+            snapshot.MatchId == 0 || snapshot.Players.Count == 0 || !known.Contains(0u) ||
+            !query.TryGetValue("recoverMatch", out var key) || !IsExpectedMatch(snapshot.MatchId, key.ToString()))
+            return result;
+
+        var names = new string[ExpectedPlayerCount];
+        for (int i = 0; i < names.Length; i++)
+        {
+            var name = query["h" + i.ToString(CultureInfo.InvariantCulture)];
+            if (name.Count != 1 || string.IsNullOrWhiteSpace(name[0]) || name[0]!.Length > 128)
+                return result;
+            names[i] = name[0]!;
+        }
+        var heroes = catalog.GetCachedHeroIds(names);
+        var byHero = new Dictionary<uint, uint>();
+        foreach (var p in snapshot.Players)
+        {
+            if (!byHero.TryAdd(p.HeroId, p.AccountId)) byHero[p.HeroId] = 0;
+        }
+
+        var localSlot = int.TryParse(query["localSlot"].ToString(), NumberStyles.None,
+            CultureInfo.InvariantCulture, out var local) && local >= 0 && local < 6 ? local : -1;
+        bool anchored = false, localConfirmed = false, conflict = false;
+        for (int i = 0; i < heroes.Length; i++)
+        {
+            uint hero = heroes[i];
+            if (hero == 0 || Array.IndexOf(heroes, hero) != Array.LastIndexOf(heroes, hero) ||
+                !byHero.TryGetValue(hero, out uint account) || account == 0)
+                continue;
+            if (localSlot >= 0 && (i == localSlot) != (account == ownAccountId))
+                return new();
+            if (known[i] != 0 && known[i] != account)
+            {
+                conflict = true;
+                continue;
+            }
+            if (i == localSlot && account == ownAccountId) localConfirmed = true;
+            if (known[i] == account) anchored = true;
+            if (known[i] == 0 && !known.Contains(account) && (account != ownAccountId || i == localSlot))
+                result.Add((i, account));
+        }
+        if (!localConfirmed && (!anchored || conflict)) result.Clear();
+        return result;
     }
 
     private static uint ToUInt32(

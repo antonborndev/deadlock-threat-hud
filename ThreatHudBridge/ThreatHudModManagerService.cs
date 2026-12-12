@@ -22,7 +22,9 @@ internal sealed record ThreatHudModStatus(
 
     public bool IsUpdateAvailable =>
         IsInstalled &&
-        !IsCurrentPayload;
+        !IsCurrentPayload &&
+        !HasVpkConflict &&
+        String.IsNullOrWhiteSpace(VpkBlockReason);
 
     // Kept as an alias so UI code can describe the intent without changing
     // the positional record contract used by older Bridge sources.
@@ -94,16 +96,27 @@ internal sealed class ThreatHudModManagerService
             cancellationToken
         );
 
-    public Task UpdateAsync(
+    public async Task<string?> UpdateIfInstalledAsync(
         CancellationToken cancellationToken = default
-    ) =>
-        RunExclusiveAsync(
-            () => InstallCoreAsync(cancellationToken),
-            cancellationToken
-        );
+    )
+    {
+        try
+        {
+            return await RunExclusiveAsync(
+                () => InstallCoreAsync(cancellationToken, updateOnly: true),
+                cancellationToken
+            );
+        }
+        catch (DeadlockRunningException)
+        {
+            // The form checks again when the game exits.
+            return null;
+        }
+    }
 
-    private async Task InstallCoreAsync(
-        CancellationToken cancellationToken
+    private async Task<string?> InstallCoreAsync(
+        CancellationToken cancellationToken,
+        bool updateOnly = false
     )
     {
         var paths = await Task.Run(
@@ -115,7 +128,10 @@ internal sealed class ThreatHudModManagerService
             cancellationToken
         );
 
-        Directory.CreateDirectory(paths.AddonsDirectory);
+        if (!updateOnly)
+        {
+            Directory.CreateDirectory(paths.AddonsDirectory);
+        }
 
         var inventory = await Task.Run(
             () => InspectVpkInventory(paths, cancellationToken),
@@ -127,12 +143,17 @@ internal sealed class ThreatHudModManagerService
         var installedMod =
             inventory.ManagedCandidates.SingleOrDefault();
 
+        if (updateOnly && installedMod is null)
+        {
+            return null;
+        }
+
         if (
             installedMod is not null &&
             installedMod.IsCurrentPayload
         )
         {
-            if (!installedMod.HasOwnershipMarker)
+            if (!updateOnly && !installedMod.HasOwnershipMarker)
             {
                 await Task.Run(
                     () => AdoptLegacyOwnershipMarkerCore(
@@ -144,7 +165,7 @@ internal sealed class ThreatHudModManagerService
                 );
             }
 
-            return;
+            return null;
         }
 
         var embeddedHash = await Task.Run(
@@ -197,7 +218,7 @@ internal sealed class ThreatHudModManagerService
             }
 
             EnsureDeadlockIsStopped();
-            await Task.Run(
+            return await Task.Run(
                 () => CommitPreparedVpkCore(
                     paths,
                     temporaryPath,
@@ -214,7 +235,7 @@ internal sealed class ThreatHudModManagerService
         }
     }
 
-    private void CommitPreparedVpkCore(
+    private string? CommitPreparedVpkCore(
         DeadlockPaths paths,
         string preparedVpkPath,
         ManagedVpkCandidate? originallyInstalledMod,
@@ -243,14 +264,13 @@ internal sealed class ThreatHudModManagerService
                 );
             }
 
-            InstallFreshVpkCore(
+            return InstallFreshVpkCore(
                 paths,
                 preparedVpkPath,
                 currentInventory,
                 embeddedHash,
                 cancellationToken
             );
-            return;
         }
 
         if (currentInventory.ManagedCandidates.Count != 1)
@@ -272,7 +292,7 @@ internal sealed class ThreatHudModManagerService
 
         if (currentMod.IsCurrentPayload)
         {
-            return;
+            return null;
         }
 
         UpdateInstalledVpkCore(
@@ -281,9 +301,10 @@ internal sealed class ThreatHudModManagerService
             embeddedHash,
             cancellationToken
         );
+        return currentMod.VpkPath;
     }
 
-    private void InstallFreshVpkCore(
+    private string InstallFreshVpkCore(
         DeadlockPaths paths,
         string preparedVpkPath,
         VpkInventory inventory,
@@ -367,6 +388,8 @@ internal sealed class ThreatHudModManagerService
 
             throw;
         }
+
+        return vpkPath;
     }
 
     private void UpdateInstalledVpkCore(
@@ -2765,9 +2788,7 @@ internal sealed class ThreatHudModManagerService
         {
             if (processes.Length > 0)
             {
-                throw new InvalidOperationException(
-                    "Close Deadlock before installing or changing mod settings."
-                );
+                throw new DeadlockRunningException();
             }
         }
         finally
@@ -2776,6 +2797,14 @@ internal sealed class ThreatHudModManagerService
             {
                 process.Dispose();
             }
+        }
+    }
+
+    private sealed class DeadlockRunningException : InvalidOperationException
+    {
+        public DeadlockRunningException()
+            : base("Close Deadlock before installing or changing mod settings.")
+        {
         }
     }
 

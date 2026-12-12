@@ -133,7 +133,7 @@ internal sealed class MatchHistoryStore
         ulong matchId,
         DateTimeOffset capturedAtUtc,
         string snapshotJson,
-        CancellationToken cancellationToken
+        CancellationToken cancellationToken, string hudJson = "{}"
     )
     {
         ValidateMatchId(
@@ -179,33 +179,8 @@ internal sealed class MatchHistoryStore
         await using var command =
             connection.CreateCommand();
 
-        command.CommandText =
-            """
-            INSERT INTO match_history
-            (
-                match_id,
-                added_at_utc,
-                updated_at_utc,
-                snapshot_json
-            )
-            VALUES
-            (
-                $matchId,
-                $capturedAtUtc,
-                $capturedAtUtc,
-                $snapshotJson
-            )
-            ON CONFLICT(match_id)
-            DO UPDATE SET
-                updated_at_utc =
-                    excluded.updated_at_utc,
-
-                snapshot_json =
-                    excluded.snapshot_json
-            WHERE
-                excluded.updated_at_utc >=
-                    match_history.updated_at_utc;
-            """;
+        command.CommandText = MatchHistorySnapshotSql.Upsert;
+        command.Parameters.AddWithValue("$hud", hudJson);
 
         command.Parameters.AddWithValue(
             "$matchId",
@@ -471,17 +446,7 @@ internal sealed class MatchHistoryStore
         await using var command =
             connection.CreateCommand();
 
-        command.CommandText =
-            """
-            SELECT
-                match_id,
-                added_at_utc,
-                updated_at_utc,
-                snapshot_json
-            FROM match_history
-            WHERE match_id = $matchId
-            LIMIT 1;
-            """;
+        command.CommandText = MatchHistorySnapshotSql.Read;
 
         command.Parameters.AddWithValue(
             "$matchId",

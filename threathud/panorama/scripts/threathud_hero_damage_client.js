@@ -175,7 +175,7 @@ var ThreatHud = ThreatHud || {};
     }
 
     function prepareRequest(
-        matches
+        matches, acceptedMatchKey
     ) {
         if (
             !matches ||
@@ -276,6 +276,20 @@ var ThreatHud = ThreatHud || {};
             });
         }
 
+        if (acceptedMatchKey && usedAccountIds.length < EXPECTED_PLAYERS) {
+            parameters.recoverMatch = acceptedMatchKey;
+            var localCount = 0, localSlot = -1;
+            for (var slot = 0; slot < matches.length; slot++) {
+                parameters['h' + slot] = matches[slot].heroName;
+                var panel = matches[slot].panel;
+                if (panel && panel.IsValid() && panel.BHasClass('LocalPlayer')) {
+                    localSlot = slot;
+                    localCount++;
+                }
+            }
+            if (localCount === 1 && localSlot < 6) parameters.localSlot = localSlot;
+        }
+
         return {
             parameters:
                 parameters,
@@ -287,7 +301,7 @@ var ThreatHud = ThreatHud || {};
 
     function decodePayload(
         payload,
-        requestedPlayers
+        requestedPlayers, expectedMatchKey
     ) {
         if (
             !payload ||
@@ -342,10 +356,10 @@ var ThreatHud = ThreatHud || {};
             playerCount *
                 BYTES_PER_PLAYER;
 
-        if (
-            payload.length !==
-                expectedLength
-        ) {
+        var tailSize = payload.length - expectedLength;
+        var matchKey = String(matchIdHigh) + ':' + String(matchIdLow);
+        if (tailSize < 0 || tailSize > playerCount * 5 || tailSize % 5 !== 0 ||
+            (tailSize && (stateCode !== STATE_SNAPSHOT || matchKey !== expectedMatchKey))) {
             throw new Error(
                 'Invalid hero-damage payload size.' +
                     ' | expected=' +
@@ -458,7 +472,20 @@ var ThreatHud = ThreatHud || {};
             });
         }
 
+        var recovered = [], claimed = {}, seenSlots = {};
+        for (var row = 0; row < playerCount; row++) claimed[requestedPlayers[row].accountIdText] = true;
+        for (var t = expectedLength; t < payload.length; t += 5) {
+            var slot = payload[t], id = readUInt32LittleEndian(payload, t + 1);
+            if (slot >= playerCount || seenSlots[slot] || !id || claimed[id] ||
+                requestedPlayers[slot].accountIdText !== '0') {
+                throw new Error('Invalid recovered hero-damage identity.');
+            }
+            recovered.push({slot: slot, accountId: id});
+            seenSlots[slot] = true;
+            claimed[id] = true;
+        }
         return {
+            recovered: recovered,
             stateCode:
                 stateCode,
 
@@ -471,14 +498,7 @@ var ThreatHud = ThreatHud || {};
             matchIdHigh:
                 matchIdHigh,
 
-            matchKey:
-                String(
-                    matchIdHigh
-                ) +
-                ':' +
-                String(
-                    matchIdLow
-                ),
+            matchKey: matchKey,
 
             count:
                 playerCount,
@@ -508,15 +528,13 @@ var ThreatHud = ThreatHud || {};
     HeroDamageClient.prototype.getForMatches =
         function (
             matches,
-            callback
+            callback, acceptedMatchKey
         ) {
             var request;
 
             try {
                 request =
-                    prepareRequest(
-                        matches
-                    );
+                    prepareRequest(matches, acceptedMatchKey);
             } catch (
                 requestError
             ) {
@@ -592,7 +610,7 @@ var ThreatHud = ThreatHud || {};
                         result =
                             decodePayload(
                                 packet.payload,
-                                request.players
+                                request.players, request.parameters.recoverMatch
                             );
                     } catch (
                         decodeError

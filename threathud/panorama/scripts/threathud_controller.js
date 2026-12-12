@@ -282,13 +282,22 @@ var ThreatHud = ThreatHud || {};
 					serviceStatusClient
 				);
 
+	var recoverySettings = null;
 	var currentMatchHeroDamageMonitor =
 		new ThreatHud
 			.CurrentMatchHeroDamageMonitor(
 				heroDamageClient,
 				currentMatchHeroDamageOverlay,
 				matchRosterMatcher,
-				hudMsg
+				hudMsg,
+				function (context, live, tried) {
+					if (!recoverySettings || !(recoverySettings.winrate || recoverySettings.rank)) return;
+					if (currentMatchStatsMonitor.refreshBroadcastPlayers(context, live, tried.winrate,
+						recoverySettings.winrate)) return;
+					var roster = matchRosterMatcher.getLastResult();
+					if (recoverySettings.rank && roster)
+						currentMatchRankMonitor.retryBroadcastRanks(roster.matches, live, tried.rank);
+				}
 			);
 
 	var currentMatchStatsMonitor =
@@ -381,6 +390,7 @@ var ThreatHud = ThreatHud || {};
 			hudMsg,
 
 			function (settings) {
+				recoverySettings = settings;
 				currentMatchStatsDisplayGate
 					.setEnabled(
 						settings.winrate

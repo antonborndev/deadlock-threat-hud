@@ -1,5 +1,4 @@
 using System.Buffers.Binary;
-using System.Diagnostics;
 using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.Drawing.Imaging;
@@ -9,9 +8,6 @@ using System.Windows.Forms;
 internal sealed class MatchHistoryDetailsForm :
     Form
 {
-    private const ulong SteamId64IndividualBase =
-        76561197960265728UL;
-
     private const int TeamSize =
         6;
 
@@ -792,10 +788,10 @@ internal sealed class MatchHistoryDetailsForm :
             }
 
             row.Cells["Hero"].ToolTipText =
-                CanOpenSteamProfile(player)
+                MainForm.CanOpenPlayerProfiles(player)
                     ? player.HeroName +
                         Environment.NewLine +
-                        "Click to open Steam profile."
+                        MainForm.PlayerProfilesHint
                     : player.HeroName;
 
             row.Cells["Rank"].ToolTipText =
@@ -2885,63 +2881,13 @@ internal sealed class MatchHistoryDetailsForm :
                 StringComparison.Ordinal
             ) ||
             grid.Rows[e.RowIndex].Tag is not
-                DeadlockMatchPlayerDetailsEntry player ||
-            !CanOpenSteamProfile(player)
+                DeadlockMatchPlayerDetailsEntry player
         )
         {
             return;
         }
 
-        var steamId64 =
-            SteamId64IndividualBase +
-            player.AccountId;
-
-        try
-        {
-            using var process =
-                Process.Start(
-                    new ProcessStartInfo
-                    {
-                        FileName =
-                            "https://steamcommunity.com/profiles/" +
-                            steamId64.ToString(
-                                CultureInfo.InvariantCulture
-                            ),
-
-                        UseShellExecute =
-                            true
-                    }
-                );
-        }
-        catch (Exception error)
-        {
-            if (
-                !IsDisposed &&
-                !Disposing
-            )
-            {
-                MessageBox.Show(
-                    this,
-                    error.Message,
-                    "Failed to open the Steam profile",
-                    MessageBoxButtons.OK,
-                    MessageBoxIcon.Error
-                );
-            }
-        }
-    }
-
-    private static bool CanOpenSteamProfile(
-        DeadlockMatchPlayerDetailsEntry player
-    )
-    {
-        return
-            player.AccountId != 0 &&
-            !String.Equals(
-                player.Status,
-                "bot",
-                StringComparison.OrdinalIgnoreCase
-            );
+        MainForm.OpenPlayerProfiles(this, player);
     }
 
     private static bool TryGetDisplayRank(

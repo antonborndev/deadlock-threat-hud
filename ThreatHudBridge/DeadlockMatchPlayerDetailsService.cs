@@ -48,6 +48,9 @@ internal sealed class DeadlockMatchPlayerDetailsService :
             DeadlockMatchPlayerDetailsSnapshot
                 .Waiting;
 
+    // Per service epoch; never expose another match while an API refresh is pending.
+    private DeadlockMatchPlayerDetailsSnapshot? _previousReadyForHistory;
+
     private bool _disposed;
 
     public DeadlockMatchPlayerDetailsService(
@@ -190,11 +193,12 @@ internal sealed class DeadlockMatchPlayerDetailsService :
                             .CreateLinkedTokenSource(
                                 _lifetimeToken
                             )
-                );
+                ) { DetailedRequests = expandedRequests };
 
             _currentRunState =
                 currentState;
 
+            if (_snapshot.Status == "ready") _previousReadyForHistory = _snapshot;
             _snapshot =
                 new DeadlockMatchPlayerDetailsSnapshot(
                     Status:
@@ -306,11 +310,27 @@ internal sealed class DeadlockMatchPlayerDetailsService :
                 return false;
             }
 
+            // An older Advisor START can arrive after a newer roster.
+            if (_latestRoster is not null &&
+                rosterSnapshot.RosterVersion < _latestRoster.RosterVersion)
+            {
+                return false;
+            }
+
             _latestRoster =
                 rosterSnapshot;
 
             _latestOwnAccountId =
                 ownAccountId;
+
+            // A roster-only packet is also sent on Advisor retries. It may
+            // supply missing layout information, but must not replace a run
+            // with known accounts for the same ordered roster.
+            if (_currentRunState?.DetailedRequests is { } detailed &&
+                IsSameDetailedRoster(detailed, rosterSnapshot, ownAccountId))
+            {
+                return false;
+            }
 
             if (
                 _currentRunState is not null &&
@@ -346,6 +366,7 @@ internal sealed class DeadlockMatchPlayerDetailsService :
             _currentRunState =
                 currentState;
 
+            if (_snapshot.Status == "ready") _previousReadyForHistory = _snapshot;
             _snapshot =
                 new DeadlockMatchPlayerDetailsSnapshot(
                     Status:
@@ -404,11 +425,14 @@ internal sealed class DeadlockMatchPlayerDetailsService :
     }
 
     public DeadlockMatchPlayerDetailsSnapshot
-        GetSnapshot()
+        GetSnapshot() => GetSnapshot(forHistory: false);
+
+    public DeadlockMatchPlayerDetailsSnapshot GetSnapshot(bool forHistory)
     {
         lock (_stateGate)
         {
-            return _snapshot;
+            return forHistory && _snapshot.Status != "ready"
+                ? _previousReadyForHistory ?? _snapshot : _snapshot;
         }
     }
 
@@ -2457,6 +2481,31 @@ internal sealed class DeadlockMatchPlayerDetailsService :
         }
     }
 
+    private static bool IsSameDetailedRoster(
+        IReadOnlyList<CurrentMatchPlayerHeroRequest> details,
+        DeadlockLaneAdvisorRosterRequest roster,
+        uint ownAccountId)
+    {
+        if (details.Count != roster.HeroNames.Count ||
+            details[roster.LocalIndex].AccountId != ownAccountId)
+        {
+            return false;
+        }
+
+        for (var i = 0; i < details.Count; i++)
+        {
+            if (!String.Equals(
+                    DeadlockHeroCatalogService.NormalizeName(details[i].HeroName),
+                    DeadlockHeroCatalogService.NormalizeName(roster.HeroNames[i]),
+                    StringComparison.Ordinal))
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
     private static string BuildRosterFingerprint(
         DeadlockLaneAdvisorRosterRequest roster,
         uint ownAccountId,
@@ -2686,6 +2735,10 @@ internal sealed class DeadlockMatchPlayerDetailsService :
         {
             get;
         }
+
+        // The validated, private slot array from StartForRequests. Roster-only
+        // runs leave this null.
+        public CurrentMatchPlayerHeroRequest[]? DetailedRequests { get; init; }
 
         public bool Failed
         {

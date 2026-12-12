@@ -15,6 +15,7 @@ respective owners.
 - Displays current-match hero-damage information from the delayed Valve
   broadcast stream.
 - Stores optional local like/dislike notes for encountered players.
+- Saves match history locally and opens player profiles on Steam and Statlocker.
 - Installs, removes, activates, and deactivates the bundled Panorama VPK.
 - Runs the desktop supervisor and low-traffic local worker as separate
   processes.
@@ -42,11 +43,15 @@ match metadata from `https://api.deadlock-api.com`, and starts the bundled Rust
 parser for the delayed Valve broadcast stream. The parser is compiled from the
 source in `ThreatHudBroadcastParser` and embedded into the final executable.
 
-The mod manager copies the bundled `pak57_dir.vpk` into Deadlock's `addons`
-directory. Activation adds managed `citadel/addons` search-path entries to
-`gameinfo.gi` while Deadlock is closed. Before the first change it creates
-`gameinfo.gi.threathud.bak`. It refuses to overwrite an existing `pak57_dir.vpk`
-that it does not own.
+The mod manager installs the bundled `pak57_dir.vpk` in an available
+`pakNN_dir.vpk` slot in Deadlock's `addons` directory. On startup and after
+Deadlock closes, Bridge checks the installed Threat HUD package against its
+embedded copy. If the managed package needs an update, Bridge replaces it in
+the same slot and records the result in the **Log** tab.
+
+Activation adds managed `citadel/addons` search-path entries to `gameinfo.gi`
+while Deadlock is closed. Before the first change Bridge creates
+`gameinfo.gi.threathud.bak`.
 
 More information about network requests and local files is in
 [PRIVACY.md](PRIVACY.md).
@@ -62,8 +67,7 @@ More information about network requests and local files is in
 
 The checked-in `ThreatHudBridge/pak57_dir.vpk` is the exact binary payload
 embedded by the Bridge build. Its corresponding readable Panorama sources are
-in `threathud/`. The VPK contains 42 compiled resources: 37 scripts, three
-layouts, and two textures.
+in `threathud/`.
 
 ## Build Threat HUD Bridge
 
@@ -80,15 +84,15 @@ Requirements:
 From the repository root:
 
 ```powershell
-powershell -NoProfile -ExecutionPolicy Bypass -File .\ThreatHudBridge\build-release.ps1
+dotnet publish .\ThreatHudBridge\ThreatHudBridge.csproj -c Release -r win-x64 -o .\ThreatHudBridge\bin\publish
 ```
 
-The script restores the pinned NuGet packages, builds the Rust parser with the
+The build restores the pinned NuGet packages, builds the Rust parser with the
 locked Cargo dependency graph, embeds the parser and VPK, and publishes one
 self-contained executable:
 
 ```text
-ThreatHudBridge\dist\ThreatHudBridge.exe
+ThreatHudBridge\bin\publish\ThreatHudBridge.exe
 ```
 
 ## Rebuild the Panorama VPK
@@ -103,26 +107,23 @@ Run:
 powershell -NoProfile -ExecutionPolicy Bypass -File .\tools\build_mod.ps1 -ModFolderName threathud -Force
 ```
 
-Choose the local build destination. Then copy the result into the Bridge
-project before rebuilding the executable:
+Choose the local build destination. Copy the result into the Bridge project,
+then repeat the publish command above.
 
 ```powershell
 Copy-Item .\tools\builds\threathud.vpk .\ThreatHudBridge\pak57_dir.vpk -Force
-powershell -NoProfile -ExecutionPolicy Bypass -File .\ThreatHudBridge\build-release.ps1
 ```
 
-## Verification performed for this source snapshot
+## Verify the Hero Damage parser
 
-- All 37 Panorama JavaScript files pass `node --check`.
-- All three Panorama XML layouts parse successfully.
-- The embedded VPK has a valid Valve VPK v2 header and contains the expected
-  42 compiled resources.
-- A static scan found no bundled API keys, passwords, private keys, databases,
-  user logs, or personal filesystem paths.
+After publishing, run the parser on the included synthetic replay.
 
-The final Windows publish could not be executed in the Linux review
-environment. A release should be built and tested on Windows from a clean clone
-before its executable and source tag are published.
+```powershell
+.\ThreatHudBroadcastParser\target\release\ThreatHudBroadcastParser.exe --check-demo .\ThreatHudBroadcastParser\tests\fixtures\hero_damage_fixed8.dem
+```
+
+The expected output includes `REPLAY OK`, `samples=2`, `players=1` and
+`maxHeroDamage=321`.
 
 ## Windows publisher warning
 

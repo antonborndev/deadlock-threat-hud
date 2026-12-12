@@ -131,6 +131,28 @@ var ThreatHud = ThreatHud || {};
                 ._rosterContextChangedHandler;
         };
 
+    // Retry failures only once per confirmed account. Protected and unranked
+    // are valid results. Leave any ordinary in-flight request/render alone.
+    CurrentMatchRankMonitor.prototype.retryBroadcastRanks = function (matches, live, tried) {
+        if (!this._rosterContext || this._requestRunning || this._pendingRender ||
+            (!this._completed && this._requestAttemptCount > 0) ||
+            !this._sameRosterContext(this._rosterContext, {mode: 'real', matches: matches})) return;
+        var missing = [];
+        for (var i = 0; i < live.players.length; i++) {
+            var p = live.players[i], id = p.requestedAccountIdText;
+            if (!p.present || id !== matches[i].accountIdText || tried[id]) continue;
+            var row = this._lastResult && this._lastResult.players[i];
+            if (!row || row.accountIdText !== id || row.status === 'api-error') missing.push(id);
+        }
+        if (!missing.length) return;
+        for (var j = 0; j < missing.length; j++) tried[missing[j]] = true;
+        this._completed = false;
+        this._requestAttemptCount = 0;
+        this._scheduleVersion++;
+        this._log('CurrentMatchRankMonitor: BROADCAST RANK RETRY | match=' + live.matchKey + ' | missing=' + missing.length);
+        this._tryStart(this._generation);
+    };
+
     CurrentMatchRankMonitor.prototype
         .getLastResult =
         function () {

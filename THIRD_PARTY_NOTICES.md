@@ -29,18 +29,16 @@ is resolved by NuGet during the build.
 
 ## Rust dependencies
 
-- [haste](https://github.com/deadlock-api/haste), pinned to commit
-  `77e8c5ac10b6ac64dd64c0d19455243de8bc1a92`, BSD 3-Clause License.
-- haste's dependency graph includes
-  [dungers](https://github.com/deadlock-api/dungers), pinned to commit
-  `5e1e2aac76a027987911de3ef3d23ecfd992a7fb`, and
-  [valveprotos-rs](https://github.com/deadlock-api/valveprotos-rs), pinned to
-  commit `a23b534ea8ef5f64e4c4aff8657547cdb3bee26d`.
+- Parser 0.2.2 uses `haste` from the
+  [deadlock-api workspace](https://github.com/deadlock-api/deadlock-api/tree/f2141227921152c4354e3b84c22e37fe7e7ff06f/crates/haste).
+  The same revision provides `dungers` and `valveprotos`. See the
+  [haste notice](ThreatHudBroadcastParser/licenses/haste.txt).
 - Other Rust crates and exact versions are recorded in
   `ThreatHudBroadcastParser/Cargo.lock`.
 
-No license file or license metadata was found in the pinned `dungers` source
-tree during this review. This notice is not permission to redistribute that
+An earlier review of the standalone `dungers` source at
+`5e1e2aac76a027987911de3ef3d23ecfd992a7fb` found no license file or
+license metadata. This notice is not permission to redistribute that
 code. The source repository only references it as a Git dependency, but a
 compiled parser and the final Bridge executable contain its code. Redistribution
 of those binaries therefore carries unresolved licensing risk until the
